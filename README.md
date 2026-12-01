@@ -10,14 +10,20 @@
 ```text
 .
 ├── frontend/                 Vue 3 + Vite + TypeScript 前端
+│   ├── src/views/PatrolView.vue         巡护续做（移动端主入口 /patrol）
 │   ├── src/views/WorkbenchView.vue|tsx  全部模块共享工作台
-│   ├── src/data/modules.ts              18个业务模块配置
+│   ├── src/api/patrol-service.ts        巡护续做流程接口封装
+│   ├── src/utils/patrol-session.ts      巡护会话快照（刷新/回前台恢复）
+│   ├── src/data/modules.ts              21个业务模块配置
 │   ├── src/api/              统一请求封装
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/patrol.py    巡护续做流程接口
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
+│   ├── app/services/patrol_round.py  巡护续做核心状态机
 │   ├── app/services/base.py     共享服务骨架
+│   ├── app/geo.py              距离/路线走廊/经纬度换算
 │   └── app/store.py          内存数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
@@ -68,6 +74,22 @@ npm run dev
 | 巡护船艇 | `vehicle` | 船艇记录 | 船艇编号、船艇类型、巡航里程 |
 | 协调会议 | `meeting` | 会议记录 | 会议主题、参会单位、决议事项 |
 | 界桩标识 | `marker` | 界桩 | 界桩编号、经纬度、设置日期 |
+| 巡护班次 | `patrol_round` | 班次 | 班次名称、巡护路线、巡护员 |
+| 巡护回条 | `patrol_receipt` | 回条 | 班次名称、界桩编号、采用版本、签到坐标 |
+| 到场签收 | `patrol_signoff` | 签收单 | 班次名称、界桩编号、申请版本、批准人 |
+
+## 巡护续做（/patrol）
+
+移动端巡护主流程，围绕「班次 → 途经点 → 回条」组织：
+
+- **恢复导航**：刷新路线或重新进入前台时，客户端用本地快照引导、以服务端班次状态为准恢复界桩导航；下一桩接续凭据由服务端按已同步记录签发，不一致时提示刷新。
+- **坐标版本链**：测绘更正只给界桩追加新版本（如旧堤脚 v1 → 下游 90 米 v2），历史版本与已生成的回条保持不变；未核对的途经点会提示「位置已更正」。
+- **到场签收**：巡护员在现场请求签收，领班批准绑定申请时的版本与坐标；批准与更正交错到达时，本次批准对其申请版本继续有效。
+- **现场确认**：校验接续凭据、定位精度（>50m 拦截）与实际走位（偏差 >80m 拦截）；同一班次同一界桩只产生一份有效回条，迟到重试幂等返回原回条，坐标记录用户实际走到的位置。
+- **归线确认**：核对一桩后须回到巡护路线走廊（±120m）确认，才能办理后续段落。
+- **结束本轮**：可凭领班原批准在旧址结束本轮，也可在更正后的新址办一份接续（原回条保留为历史）；结束时汇总每桩实际采用地点，下一班次可在界桩历史里查回全部版本与各班次回条。
+
+主要接口（前缀 `/api/patrol`）：`POST /rounds` 开班或恢复、`GET /rounds/{id}` 班次状态、`POST /rounds/{id}/signoff` 请求签收、`POST /signoffs/{id}/decide` 领班审批、`POST /rounds/{id}/confirm` 现场确认、`POST /rounds/{id}/return-route` 归线确认、`POST /rounds/{id}/continuation` 新址接续、`POST /rounds/{id}/finish` 结束本轮、`POST /markers/{id}/correct` 测绘更正、`GET /markers/{id}/history` 界桩巡护历史。
 
 ## 约定
 

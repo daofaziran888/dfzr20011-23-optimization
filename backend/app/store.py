@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from app.seed import SEED_ROWS
+from app.seed import SEED_ROWS, SEED_REFS
 
 
 class Store:
@@ -35,6 +35,10 @@ class Store:
                     (name, json.dumps(rows, ensure_ascii=False))
                     for name, rows in SEED_ROWS.items()
                 ],
+            )
+            db.executemany(
+                "INSERT OR IGNORE INTO cross_refs VALUES (?,?,?,?,?)",
+                SEED_REFS,
             )
 
     def connect(self):
@@ -87,6 +91,61 @@ class Store:
 
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
+
+    def next_id(self, module):
+        """下一个可用 id（只读，不修改数据）。"""
+        return max((int(row.get("id", 0)) for row in self.rows(module)), default=0) + 1
+
+    def append_row(self, module, row):
+        """向模块追加一条记录。若处于其他模块的写事务中，复用同一连接保证原子性。"""
+        active = self.active.get()
+        if active:
+            db, current, records = active
+            if module == current:
+                records.append(row)
+                return row
+            rows = self.read(db, module)
+            rows.append(row)
+            db.execute(
+                "UPDATE modules SET records=? WHERE name=?",
+                (json.dumps(rows, ensure_ascii=False), module),
+            )
+            return row
+        with self.edit(module):
+            self.rows(module).append(row)
+            return row
+
+    def update_rows(self, module, predicate, patch):
+        """按条件批量更新模块记录；在活跃事务中时复用同一连接。返回更新条数。"""
+        active = self.active.get()
+        if active:
+            db, current, records = active
+            if module == current:
+                count = 0
+                for row in records:
+                    if predicate(row):
+                        row.update(patch)
+                        count += 1
+                return count
+            rows = self.read(db, module)
+            count = 0
+            for row in rows:
+                if predicate(row):
+                    row.update(patch)
+                    count += 1
+            if count:
+                db.execute(
+                    "UPDATE modules SET records=? WHERE name=?",
+                    (json.dumps(rows, ensure_ascii=False), module),
+                )
+            return count
+        with self.edit(module):
+            count = 0
+            for row in self.rows(module):
+                if predicate(row):
+                    row.update(patch)
+                    count += 1
+            return count
 
     # ── Cross-module association methods ──
 
